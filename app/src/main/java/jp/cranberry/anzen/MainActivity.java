@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
         updateAuto();
         AutoStart.register(this);
         maybeAutoAsk();
+        if ("idle".equals(screen)) puddingBanner();
         if ("drive".equals(screen)) {
             h.removeCallbacks(tick);
             h.post(tick);
@@ -256,7 +257,7 @@ public class MainActivity extends Activity {
                     + " 超過" + o.optInt("overSec") + "秒" + ("pending".equals(st) ? "・未送信" : "");
             add(hc, tv(line, 14, false, INK), 10);
         }
-        add(hc, tv("バージョン 1.21", 12, false, MUTED), 12);
+        add(hc, tv("バージョン 1.22", 12, false, MUTED), 12);
 
         autoCard();
         notifCard();
@@ -560,9 +561,12 @@ public class MainActivity extends Activity {
     }
 
     // ---------- お取り寄せボーナス（はにわプリン）：1日1回、上にバナーで出す（A案） ----------
+    private View bannerView;
+
     private void puddingBanner() {
         final String today = new java.text.SimpleDateFormat("yyyyMMdd", Locale.JAPAN).format(new java.util.Date());
         if (today.equals(prefs.getString("bannerDay", ""))) return;
+        if (bannerView != null && bannerView.getParent() == box) return; // 表示準備中・表示中
         final LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.HORIZONTAL);
         c.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -574,7 +578,9 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = dp(14);
         c.setVisibility(View.GONE);
-        box.addView(c, lp);
+        // 一番上（見出しのすぐ下）に入れる。アプリが開いたままでも翌日に戻ったときに出す
+        box.addView(c, Math.min(1, box.getChildCount()), lp);
+        bannerView = c;
         android.widget.ImageView pic = new android.widget.ImageView(this);
         pic.setImageResource(R.drawable.ic_pudding);
         c.addView(pic, new LinearLayout.LayoutParams(dp(52), dp(52)));
@@ -616,7 +622,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         if (isFinishing() || !"idle".equals(screen)) return;
-                        int target = p.optInt("target", 85), need = p.optInt("need", 10);
+                        int target = p.optInt("target", 90), need = p.optInt("need", 10);
                         JSONObject needs = p.optJSONObject("needs");
                         String myName = prefs.getString("driver", "");
                         if (needs != null && !myName.isEmpty()) {

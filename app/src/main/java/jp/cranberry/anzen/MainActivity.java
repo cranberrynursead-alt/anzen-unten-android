@@ -243,7 +243,7 @@ public class MainActivity extends Activity {
 
         LinearLayout hc = card();
         hc.addView(tv("走行履歴", 14, true, MUTED));
-        JSONArray a = Uploader.load(this);
+        JSONArray a = Uploader.mine(this);
         if (a.length() == 0) {
             add(hc, tv("まだ記録がありません。", 14, false, MUTED), 8);
         }
@@ -257,10 +257,105 @@ public class MainActivity extends Activity {
                     + " 超過" + o.optInt("overSec") + "秒" + ("pending".equals(st) ? "・未送信" : "");
             add(hc, tv(line, 14, false, INK), 10);
         }
-        add(hc, tv("バージョン 1.22", 12, false, MUTED), 12);
+        long uc = prefs.getLong("userChangedAt", 0);
+        if (uc > 0) add(hc, tv("使用者変更　" + fmtDate(uc) + "（前の使用者 " + prefs.getString("prevDriver", "") + "）", 12, false, MUTED), 12);
+        add(hc, btn("使用者を変更する（端末を別のスタッフに渡すとき）", INK, Color.WHITE, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                userChangeDialog();
+            }
+        }), 10);
+        add(hc, tv("バージョン 1.23", 12, false, MUTED), 12);
 
         autoCard();
         notifCard();
+    }
+
+    // ---------- 使用者の変更（端末を別のスタッフに渡したとき） ----------
+    private boolean sameUser(String name) {
+        String old = prefs.getString("driver", "").trim();
+        return old.isEmpty() || old.equals(name.trim());
+    }
+
+    /** 名前が前と違うときは確認し、「変更する」で端末内の前の人の記録を消して新しい使用者として始める。 */
+    private void askUserChange(final String name, final Runnable then) {
+        final String old = prefs.getString("driver", "").trim();
+        if (DriveService.running) {
+            android.widget.Toast.makeText(this, "計測中は使用者を変更できません。「運転終了」のあとに変更してください", android.widget.Toast.LENGTH_LONG).show();
+            if (nameEdit != null) nameEdit.setText(old);
+            return;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("使用者の変更")
+                .setMessage("この端末の使用者を「" + old + "」さんから「" + name + "」さんに変更しますか？\n\n"
+                        + "端末に残っている前の人の記録・連続日数・注意の判定は消え、新しい使用者として始まります。"
+                        + "送信済みの記録は集計にそのまま残ります。\n\n"
+                        + "名前の打ち間違いを直すだけの場合は「やめる」を押し、前の名前のまま使ってください。")
+                .setPositiveButton("変更する", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        changeUser(old, name);
+                        if (then != null) then.run();
+                    }
+                })
+                .setNegativeButton("やめる", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        if (nameEdit != null) nameEdit.setText(old);
+                    }
+                })
+                .setCancelable(false)
+                .show();
+    }
+
+    private void changeUser(String old, final String name) {
+        // 前の人の未送信分は、前の人の名前のまま先に送る
+        Uploader.sendPending(this, null);
+        DriveService.clearSaved(this);
+        DriveService.trip = null;
+        prefs.edit()
+                .putString("driver", name)
+                .putString("prevDriver", old)
+                .putLong("userChangedAt", System.currentTimeMillis())
+                .remove("warnFor").remove("bannerDay").remove("nameChecked").remove("nameMiss")
+                .remove("puddingText").remove("rem830Day").remove("rem1300Day").remove("lastStart")
+                .apply();
+        Uploader.dropOthers(this, name);
+        checkName(name);
+        Uploader.diag(this, 0);
+        android.widget.Toast.makeText(this, "使用者を「" + name + "」さんに変更しました", android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    /** 設定欄の「使用者を変更する」：新しい名前を入力してもらう */
+    private void userChangeDialog() {
+        final EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
+        e.setSingleLine(true);
+        e.setHint("新しい使用者の氏名");
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("使用者を変更する")
+                .setMessage("現在の使用者　" + prefs.getString("driver", "（未登録）"))
+                .setView(e)
+                .setPositiveButton("次へ", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        String n = e.getText().toString().trim();
+                        if (n.isEmpty() || sameUser(n) && !prefs.getString("driver", "").isEmpty()) return;
+                        if (prefs.getString("driver", "").isEmpty()) {
+                            prefs.edit().putString("driver", n).apply();
+                            showIdle();
+                            return;
+                        }
+                        askUserChange(n, new Runnable() {
+                            @Override
+                            public void run() {
+                                showIdle();
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("やめる", null)
+                .show();
     }
 
     private static final String NAME_WARN = "入力した名前が名簿に見つかりません。漢字やフルネームかどうかを事務に確認してください（計測と送信はこのままできます）。";
@@ -333,6 +428,15 @@ public class MainActivity extends Activity {
         if (name.isEmpty()) {
             if (msg != null) fail("先にスタッフ名を入力してください。");
             android.widget.Toast.makeText(this, "先に一番上のスタッフ名を入力してください", android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!sameUser(name)) {
+            askUserChange(name, new Runnable() {
+                @Override
+                public void run() {
+                    enableAuto(autoManual);
+                }
+            });
             return;
         }
         prefs.edit().putString("driver", name).apply();
@@ -481,7 +585,7 @@ public class MainActivity extends Activity {
 
     // ---------- 連続記録・称号と全体平均 ----------
     private void myCard() {
-        JSONArray a = Uploader.load(this);
+        JSONArray a = Uploader.mine(this);
         int n = 0;
         for (int i = 0; i < a.length(); i++) {
             JSONObject o = a.optJSONObject(i);
@@ -604,7 +708,7 @@ public class MainActivity extends Activity {
         c.addView(x);
         // 自分の今月の記録（端末内）
         String ym = new java.text.SimpleDateFormat("yyyyMM", Locale.JAPAN).format(new java.util.Date());
-        JSONArray a = Uploader.load(this);
+        JSONArray a = Uploader.mine(this);
         int n = 0;
         for (int i = 0; i < a.length(); i++) {
             JSONObject o = a.optJSONObject(i);
@@ -656,6 +760,15 @@ public class MainActivity extends Activity {
         String name = nameEdit.getText().toString().trim();
         if (name.isEmpty()) {
             fail("スタッフ名を入力してから開始してください。");
+            return;
+        }
+        if (!sameUser(name)) {
+            askUserChange(name, new Runnable() {
+                @Override
+                public void run() {
+                    startDrive();
+                }
+            });
             return;
         }
         prefs.edit().putString("driver", name).apply();
@@ -727,7 +840,7 @@ public class MainActivity extends Activity {
 
     /** 注意喚起の中身 {回数, 平均点, 多い項目, 改善のしかた}。該当しなければ null。 */
     static String[] cautionParts(Context c) {
-        JSONArray a = Uploader.load(c);
+        JSONArray a = Uploader.mine(c);
         int n = 0, sum = 0, b = 0, ac = 0, co = 0;
         double over = 0;
         for (int i = 0; i < a.length() && n < 3; i++) {

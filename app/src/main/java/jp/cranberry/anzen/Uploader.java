@@ -27,6 +27,31 @@ public class Uploader {
         }
     }
 
+    /** 今の使用者の記録だけ（端末を別のスタッフに渡したとき、前の人の記録を混ぜない）。 */
+    public static synchronized JSONArray mine(Context c) {
+        String me = c.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString("driver", "").trim();
+        JSONArray a = load(c), n = new JSONArray();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            String d = o.optString("driver", "").trim();
+            if (d.isEmpty() || me.isEmpty() || d.equals(me)) n.put(o);
+        }
+        return n;
+    }
+
+    /** 使用者変更：前の人の送信済み記録を端末から消す（未送信は前の人の名前のまま残して送る）。 */
+    public static synchronized void dropOthers(Context c, String me) {
+        JSONArray a = load(c), n = new JSONArray();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            String d = o.optString("driver", "").trim();
+            if (d.equals(me) || "pending".equals(o.optString("status"))) n.put(o);
+        }
+        save(c, n);
+    }
+
     private static synchronized void save(Context c, JSONArray a) {
         SharedPreferences p = c.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         p.edit().putString(KEY, a.toString()).apply();
@@ -180,6 +205,11 @@ public class Uploader {
                     o.put("test", fmt(f, p.getLong("testAt", 0)) + " / " + fmt(f, p.getLong("testFired", 0)));
                     o.put("auto", p.getString("autoReg", "") + " " + fmt(f, p.getLong("autoAt", 0)) + " " + p.getString("autoWhat", ""));
                     o.put("bg", AutoStart.backgroundAllowed(c) ? "常に許可" : "常に許可でない");
+                    // 使用者変更から7日間は前の使用者名も送り、集計側で前の人の端末行を消す
+                    if (System.currentTimeMillis() - p.getLong("userChangedAt", 0) < 7L * 24 * 60 * 60 * 1000) {
+                        o.put("prev", p.getString("prevDriver", ""));
+                        o.put("changed", fmt(f, p.getLong("userChangedAt", 0)));
+                    }
                     post(o.toString());
                 } catch (Exception ignored) {
                 }

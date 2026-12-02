@@ -208,6 +208,7 @@ public class MainActivity extends Activity {
         header();
         puddingBanner();
         updateCard();
+        batteryCard();
         alarmCard();
         LinearLayout c = card();
         c.addView(tv("速度の基準　60km/h（一般道の法定最高速度）", 14, true, MUTED));
@@ -265,7 +266,7 @@ public class MainActivity extends Activity {
                 userChangeDialog();
             }
         }), 10);
-        add(hc, tv("バージョン 1.23", 12, false, MUTED), 12);
+        add(hc, tv("バージョン 1.24", 12, false, MUTED), 12);
 
         autoCard();
         notifCard();
@@ -290,7 +291,17 @@ public class MainActivity extends Activity {
                 .setMessage("この端末の使用者を「" + old + "」さんから「" + name + "」さんに変更しますか？\n\n"
                         + "端末に残っている前の人の記録・連続日数・注意の判定は消え、新しい使用者として始まります。"
                         + "送信済みの記録は集計にそのまま残ります。\n\n"
-                        + "名前の打ち間違いを直すだけの場合は「やめる」を押し、前の名前のまま使ってください。")
+                        + "同じ人が名前の書き方を直すだけの場合は「名前の修正」を押してください（記録はそのまま残ります）。")
+                .setNeutralButton("名前の修正", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        Uploader.rename(MainActivity.this, old, name);
+                        prefs.edit().putString("driver", name).remove("nameChecked").remove("nameMiss").apply();
+                        checkName(name);
+                        Uploader.diag(MainActivity.this, 0);
+                        if (then != null) then.run();
+                    }
+                })
                 .setPositiveButton("変更する", new android.content.DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(android.content.DialogInterface d, int w) {
@@ -309,6 +320,9 @@ public class MainActivity extends Activity {
     }
 
     private void changeUser(String old, final String name) {
+        // 前の人の途中で止まった計測があれば、保存できたところまでを前の人の結果にする
+        Trip left = DriveService.loadSaved(this);
+        if (left != null) Uploader.add(this, DriveService.buildResult(left, left.savedAt > left.startWall ? left.savedAt : left.startWall));
         // 前の人の未送信分は、前の人の名前のまま先に送る
         Uploader.sendPending(this, null);
         DriveService.clearSaved(this);
@@ -423,7 +437,8 @@ public class MainActivity extends Activity {
     /** 自動開始に必要な許可を順番に求める（身体活動 → 位置情報 → 位置情報を「常に許可」）。 */
     private void enableAuto(boolean manual) {
         autoManual = manual;
-        String name = nameEdit != null ? nameEdit.getText().toString().trim() : prefs.getString("driver", "");
+        // 自動で許可を求めるとき（ボタンを押していないとき）は、入力途中の名前を使わず保存済みの名前だけを使う
+        String name = manual && nameEdit != null ? nameEdit.getText().toString().trim() : prefs.getString("driver", "");
         if (name.isEmpty()) name = prefs.getString("driver", "");
         if (name.isEmpty()) {
             if (msg != null) fail("先にスタッフ名を入力してください。");
@@ -532,6 +547,33 @@ public class MainActivity extends Activity {
                 + "\n次の8:30のお知らせ　" + (next > 0 ? fmtDate(next) : "未予約")
                 + "\n最後にお知らせを出した日時　" + (fired > 0 ? fmtDate(fired) : "まだありません")
                 + "\n最後の定期確認　" + (job > 0 ? fmtDate(job) : "まだありません"));
+    }
+
+    // ---------- 電池の制限（計測が途中で止まる一番の原因）----------
+    private void batteryCard() {
+        boolean batt = true;
+        try {
+            batt = ((android.os.PowerManager) getSystemService(Context.POWER_SERVICE)).isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Exception ignored) {
+        }
+        if (batt) return;
+        LinearLayout c = card();
+        c.addView(tv("電池の制限を解除してください", 16, true, BAD));
+        add(c, tv("このままだと、端末の省電力で計測が途中で止まったり、お知らせが遅れたりします。下のボタンを押し、表示された画面で「許可」を押してください（1回だけで済みます）。", 13, false, MUTED), 6);
+        add(c, btn("電池の制限を解除する", ACCENT, Color.WHITE, new View.OnClickListener() {
+            @Override
+            public void onClick(View x) {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:" + getPackageName())));
+                } catch (Exception e) {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }), 10);
     }
 
     // ---------- 時刻どおりの通知の許可 ----------
@@ -709,13 +751,16 @@ public class MainActivity extends Activity {
         // 自分の今月の記録（端末内）
         String ym = new java.text.SimpleDateFormat("yyyyMM", Locale.JAPAN).format(new java.util.Date());
         JSONArray a = Uploader.mine(this);
-        int n = 0;
+        // 集計と同じ数え方：走行1km以上の記録がある「日数」
+        java.util.HashSet<String> dayset = new java.util.HashSet<>();
         for (int i = 0; i < a.length(); i++) {
             JSONObject o = a.optJSONObject(i);
-            if (o == null || "skip".equals(o.optString("status"))) continue;
-            if (ym.equals(new java.text.SimpleDateFormat("yyyyMM", Locale.JAPAN).format(new java.util.Date(o.optLong("date"))))) n++;
+            if (o == null || "skip".equals(o.optString("status")) || o.optDouble("dist") < 1000) continue;
+            java.util.Date dd = new java.util.Date(o.optLong("date"));
+            if (ym.equals(new java.text.SimpleDateFormat("yyyyMM", Locale.JAPAN).format(dd)))
+                dayset.add(new java.text.SimpleDateFormat("yyyyMMdd", Locale.JAPAN).format(dd));
         }
-        final int myN = n;
+        final int myN = dayset.size();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -742,7 +787,7 @@ public class MainActivity extends Activity {
                         else if (p.has("gap")) head = "お取り寄せボーナスまで　あと" + p.optString("gap") + "点";
                         else head = "あと少し：全員の計測回数がそろえば達成";
                         t1.setText(head);
-                        t2.setText("チーム平均 " + (p.has("avg") ? p.optString("avg") : "-") + "点／目標" + target + "点　あなた " + myN + "/" + need + "回");
+                        t2.setText("チーム平均 " + (p.has("avg") ? p.optString("avg") : "-") + "点／目標" + target + "点　あなた " + myN + "/" + need + "日");
                         c.setVisibility(View.VISIBLE);
                         prefs.edit().putString("bannerDay", today).apply();
                     }

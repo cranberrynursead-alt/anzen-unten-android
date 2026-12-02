@@ -20,7 +20,7 @@ public class Trip {
     public static final int OVER_STEP = 5, PER_KM = 15;
     public static final int LIMIT = 60;
     /** アプリの版（app/build.gradle の versionCode と必ず同じにする）。記録に付けて送る。 */
-    public static final int APP_VC = 24;
+    public static final int APP_VC = 25;
     /**
      * 高速道路・自動車専用道路の扱い：時速80km以上が30秒続いたら高速とみなし、上限を100km/hにする。
      * 60km/h未満が30秒続いたら一般道に戻す。高速とみなすまでの助走で数えた超過秒は取り消す。
@@ -169,7 +169,9 @@ public class Trip {
             }
             if (hw && slowSec >= HW_HOLD) hw = false;
             if (hw) hwSec += dt;
-            if (kmh > (hw ? HW_LIMIT : LIMIT)) {
+            // 測位の間隔が3秒を超えたときは、前の測位も上限を超えていた場合だけ超過に数える（単発のGPSの飛びを数えない）
+            double lim = hw ? HW_LIMIT : LIMIT;
+            if (kmh > lim && (dt <= 3 || lastVs * 3.6 > lim)) {
                 overSec += dt;
                 if (!hw) streakOver += dt;
                 over = true;
@@ -178,7 +180,8 @@ public class Trip {
                 if (kmh <= LIMIT) streakOver = 0;
             }
         }
-        if (vs > max) max = vs;
+        // 最高速度は連続した測位（3秒以内）のときだけ更新する（停車後の単発の飛びで125km/hなどと記録されないように）
+        if (dt <= 3 && vs > max) max = vs;
         curKmh = vs * 3.6;
         lastT = t; lastLat = lat; lastLon = lon; lastVs = vs;
         lastHasHd = hasHd && vs > 3; lastHd = hd;

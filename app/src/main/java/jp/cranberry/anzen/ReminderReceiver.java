@@ -114,6 +114,33 @@ public class ReminderReceiver extends BroadcastReceiver {
         }
     }
 
+    /**
+     * 計測が途中で止まっていないかを確かめる（15分ごとの定期確認から呼ぶ）。
+     * 端末の省電力などで止められていたら、再開を試み、できなければ1時間に1回までお知らせする。
+     */
+    static void stopped(Context c) {
+        try {
+            if (DriveService.running) return;
+            Trip s = DriveService.loadSaved(c);
+            if (s == null || DriveService.stale(s)) return;
+            SharedPreferences p = prefs(c);
+            // 位置情報が「常に許可」のときだけ、裏から再開できる
+            if (AutoStart.backgroundAllowed(c)) {
+                try {
+                    c.startForegroundService(new Intent(c, DriveService.class));
+                    p.edit().putLong("restartAt", System.currentTimeMillis()).apply();
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+            long now = System.currentTimeMillis();
+            if (now - p.getLong("stopNoticeAt", 0) < 60 * 60 * 1000L) return;
+            p.edit().putLong("stopNoticeAt", now).putLong("remFired", now).apply();
+            show(c, 8, "計測が途中で止まっています。アプリを開くと続きから再開します。");
+        } catch (Exception ignored) {
+        }
+    }
+
     /** 次の8:30と13:00（日本時間）の予約と、15分ごとの定期確認を登録する。何度呼んでもよい。 */
     static void schedule(Context c) {
         channel(c);

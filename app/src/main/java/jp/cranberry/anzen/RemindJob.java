@@ -10,6 +10,7 @@ public class RemindJob extends JobService {
         try {
             getSharedPreferences("anzen", MODE_PRIVATE).edit().putLong("jobAt", System.currentTimeMillis()).apply();
             ReminderReceiver.due(this);
+            ReminderReceiver.stopped(this);
             ReminderReceiver.schedule(this);
             Uploader.diag(this, 3 * 60 * 60 * 1000L);
         } catch (Exception ignored) {

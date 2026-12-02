@@ -52,6 +52,19 @@ public class Uploader {
         save(c, n);
     }
 
+    /** 名前の修正（同じ人）：端末内の記録の名前を新しい表記にそろえる。未送信分は新しい名前で送られる。 */
+    public static synchronized void rename(Context c, String old, String name) {
+        JSONArray a = load(c);
+        try {
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject o = a.getJSONObject(i);
+                if (old.equals(o.optString("driver", "").trim())) o.put("driver", name);
+            }
+        } catch (Exception ignored) {
+        }
+        save(c, a);
+    }
+
     private static synchronized void save(Context c, JSONArray a) {
         SharedPreferences p = c.getSharedPreferences(PREF, Context.MODE_PRIVATE);
         p.edit().putString(KEY, a.toString()).apply();
